@@ -363,7 +363,9 @@ new ResizeObserver(resize).observe(stage);
 // The stage keeps the camera's aspect ratio and covers the screen (the parts past the edges are cropped), so the
 // tracker's picture coordinates still map onto the stage one to one and the overlay stays on the face.
 const stagecol = stage.parentElement, root = document.documentElement;
-let fullOn = false, browserFs = false, scrollAt = 0;
+// fullOn is what the user last asked for (in or out); the browser's own fullscreen is followed separately (fsElement),
+// because it arrives late and may arrive after the user has already asked to leave (#652 review F1).
+let fullOn = false, leaving = false, scrollAt = 0;
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 function layoutFull() {
   const st = stage.style;
@@ -374,30 +376,38 @@ function layoutFull() {
   if (h < vh) { h = vh; w = vh * ar; }
   st.width = w + "px"; st.height = h + "px"; st.left = (vw - w) / 2 + "px"; st.top = (vh - h) / 2 + "px";
 }
+function showExit() { $("fsexit").hidden = !(fullOn || fsElement()); }   // a way out stays while the browser is fullscreen
 function setFull(on) {
-  if (on === fullOn) return;
-  fullOn = on;
-  if (on) scrollAt = window.scrollY;
-  root.classList.toggle("xr-full", on);
-  $("fsenter").hidden = on; $("fsexit").hidden = !on;
-  layoutFull();
-  if (!on) window.scrollTo(0, scrollAt);
+  if (on !== fullOn) {
+    fullOn = on;
+    if (on) scrollAt = window.scrollY;
+    root.classList.toggle("xr-full", on);
+    $("fsenter").hidden = on;
+    layoutFull();
+    if (!on) window.scrollTo(0, scrollAt);
+  }
+  showExit();
+}
+function leaveBrowserFs() {
+  const ex = document.exitFullscreen || document.webkitExitFullscreen;
+  if (!ex || !fsElement() || leaving) return;          // asked once, whether the event or the promise comes first
+  leaving = true;
+  try { const p = ex.call(document); if (p && p.catch) p.catch(() => { leaving = false; showExit(); }); }
+  catch (e) { leaving = false; }
 }
 function enterFull() {
   setFull(true);
   const req = root.requestFullscreen || root.webkitRequestFullscreen;
   if (req && !fsElement()) {
-    try { const p = req.call(root); if (p && p.catch) p.catch(() => {}); } catch (e) {}   // refused: the page view alone stays
+    try { const p = req.call(root); if (p && p.then) p.then(onFsChange, () => {}); } catch (e) {}   // refused: the page view alone stays
   }
 }
-function exitFull() {
-  setFull(false);
-  const ex = document.exitFullscreen || document.webkitExitFullscreen;
-  if (ex && fsElement()) { try { const p = ex.call(document); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
-}
+function exitFull() { setFull(false); leaveBrowserFs(); }
 function onFsChange() {
-  if (fsElement()) browserFs = true;
-  else if (browserFs) { browserFs = false; setFull(false); }    // left by the browser's own exit or Esc: leave fully
+  if (fsElement()) { if (!fullOn) leaveBrowserFs(); }   // it arrived after the user asked to leave: leave it at once
+  else if (leaving) leaving = false;                     // our own exit finished: the user's last ask stands
+  else if (fullOn) setFull(false);                       // left by the browser's own exit or Esc: leave fully
+  showExit();
 }
 document.addEventListener("fullscreenchange", onFsChange);
 document.addEventListener("webkitfullscreenchange", onFsChange);

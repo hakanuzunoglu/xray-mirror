@@ -28,6 +28,10 @@ for f in index.html "X-Ray Mirror.html"; do
   stage_block=$(awk '/<div class="stage" id="stage">/{f=1} f{print} f&&/^    <\/div>$/{exit}' "$f")
   if grep -q 'id="fsexit"' <<<"$stage_block"; then echo "FAIL: $f: the exit button is inside the stage"; fail=1; fi
 done
+# the order of taps and browser events (Exit tapped while the browser's fullscreen is still on its way, #652 F1)
+for f in index.html "X-Ray Mirror.html"; do
+  node tests/fullscreen-race.test.mjs "$f" || fail=1
+done
 if ! cmp -s index.html "X-Ray Mirror.html"; then
   echo "FAIL: index.html and 'X-Ray Mirror.html' differ"; fail=1
 fi
