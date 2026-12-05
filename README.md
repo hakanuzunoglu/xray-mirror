@@ -1,5 +1,7 @@
 # X-Ray Mirror
 
+This copy is hosted on Hakan's hu-mini and served from this fork's `main` by release.
+
 **Created by: Hashem Al-Ghaili**
 
 See the skull, brain and anatomy under your own face, live in your browser through your webcam. The whole project is one file, `index.html`.
