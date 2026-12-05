@@ -58,6 +58,16 @@
   .linkbtn { font:inherit; font-size:12px; color:var(--accent); background:none; border:0; padding:0; cursor:pointer; margin-top:10px; }
   [hidden] { display:none !important; }
   @media (max-width:900px) { .wrap { flex-direction:column; align-items:stretch; } aside { flex:none; } .stage { width:100%; } }
+  /* full screen (#651): the camera feed and overlay fill the visible screen; works without the Fullscreen API (iPhone) */
+  .fsbtn { font:inherit; font-size:13px; font-weight:600; color:var(--fg); background:rgba(11,15,24,.72); border:1px solid var(--line);
+           border-radius:9px; padding:8px 12px; cursor:pointer; -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+  .fsbtn:hover { border-color:var(--accent); }
+  #fsenter { position:absolute; top:10px; right:10px; z-index:2; }
+  #fsexit { position:fixed; z-index:1001; top:calc(12px + env(safe-area-inset-top, 0px)); right:calc(12px + env(safe-area-inset-right, 0px)); }
+  html.xr-full, html.xr-full body { overflow:hidden; height:100%; }
+  html.xr-full aside { display:none; }
+  html.xr-full .stagecol { position:fixed; inset:0; z-index:1000; display:block; overflow:hidden; background:#000; }
+  html.xr-full .stage { position:absolute; aspect-ratio:auto; max-width:none; border:0; border-radius:0; }
 </style>
 </head>
 <body>
@@ -73,8 +83,10 @@
         <p>See the skull, brain and muscles inside your own head, tracked live through your camera. Hold a hand up to see its bones.</p>
         <button class="big" id="start">Start camera</button>
       </div>
+      <button class="fsbtn" id="fsenter" type="button" hidden>Full screen</button>
     </div>
   </div>
+  <button class="fsbtn" id="fsexit" type="button" hidden>Exit full screen</button>
 
   <aside>
     <h1>X-Ray Mirror</h1>
@@ -344,6 +356,67 @@ function resize() {
   for (const id of ["shade", "hud"]) { const c = $(id); c.width = W; c.height = H; }
 }
 new ResizeObserver(resize).observe(stage);
+
+// ------------------------------ full screen (#651) ------------------------------
+// The page itself fills the screen (fixed, panels hidden), so it works on iPhone Safari too, where only <video> can go
+// fullscreen; where the browser has the Fullscreen API it is asked as well, to hide its own bars.
+// The stage keeps the camera's aspect ratio and covers the screen (the parts past the edges are cropped), so the
+// tracker's picture coordinates still map onto the stage one to one and the overlay stays on the face.
+const stagecol = stage.parentElement, root = document.documentElement;
+// fullOn is what the user last asked for (in or out); the browser's own fullscreen is followed separately (fsElement),
+// because it arrives late and may arrive after the user has already asked to leave (#652 review F1).
+let fullOn = false, leaving = false, scrollAt = 0;
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+function layoutFull() {
+  const st = stage.style;
+  if (!fullOn) { st.width = st.height = st.left = st.top = ""; return; }
+  const vw = stagecol.clientWidth, vh = stagecol.clientHeight;
+  const ar = parseFloat(getComputedStyle(stage).getPropertyValue("--ar")) || 1.3333;
+  let w = vw, h = vw / ar;
+  if (h < vh) { h = vh; w = vh * ar; }
+  st.width = w + "px"; st.height = h + "px"; st.left = (vw - w) / 2 + "px"; st.top = (vh - h) / 2 + "px";
+}
+function showExit() { $("fsexit").hidden = !(fullOn || fsElement()); }   // a way out stays while the browser is fullscreen
+function setFull(on) {
+  if (on !== fullOn) {
+    fullOn = on;
+    if (on) scrollAt = window.scrollY;
+    root.classList.toggle("xr-full", on);
+    $("fsenter").hidden = on;
+    layoutFull();
+    if (!on) window.scrollTo(0, scrollAt);
+  }
+  showExit();
+}
+function leaveBrowserFs() {
+  const ex = document.exitFullscreen || document.webkitExitFullscreen;
+  if (!ex || !fsElement() || leaving) return;          // asked once, whether the event or the promise comes first
+  leaving = true;
+  try { const p = ex.call(document); if (p && p.catch) p.catch(() => { leaving = false; showExit(); }); }
+  catch (e) { leaving = false; }
+}
+function enterFull() {
+  setFull(true);
+  const req = root.requestFullscreen || root.webkitRequestFullscreen;
+  if (req && !fsElement()) {
+    try { const p = req.call(root); if (p && p.then) p.then(onFsChange, () => {}); } catch (e) {}   // refused: the page view alone stays
+  }
+}
+function exitFull() { setFull(false); leaveBrowserFs(); }
+function onFsChange() {
+  if (fsElement()) { if (!fullOn) leaveBrowserFs(); }   // it arrived after the user asked to leave: leave it at once
+  else if (leaving) leaving = false;                     // our own exit finished: the user's last ask stands
+  else if (fullOn) setFull(false);                       // left by the browser's own exit or Esc: leave fully
+  showExit();
+}
+document.addEventListener("fullscreenchange", onFsChange);
+document.addEventListener("webkitfullscreenchange", onFsChange);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && fullOn) exitFull(); });
+$("fsenter").onclick = enterFull;
+$("fsexit").onclick = exitFull;
+new ResizeObserver(layoutFull).observe(stagecol);
+window.addEventListener("resize", layoutFull);
+window.addEventListener("orientationchange", layoutFull);
 
 // ------------------------------ head tracking ------------------------------
 const head = { found: false, pos: null, quat: null, scl: null, fitS: 1, fitX: 0, fitY: 0, jaw: 0, lms: null };
@@ -707,7 +780,7 @@ function liveLoop() {
 
 // Built-in test scene (open the page with #demo): a pretend head and the dataset's own hand, no camera.
 function demoLoop() {
-  $("intro").hidden = true;
+  $("intro").hidden = true; $("fsenter").hidden = false;
   setStatus("Demo scene (no camera).", "ok");
   const params = new URLSearchParams(location.search), still = params.has("still");
   const base = META.demoHand, cx = base[9][0], cy = base[9][1], cz = base[9][2];
@@ -753,7 +826,9 @@ $("start").onclick = async () => {
       video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     video.srcObject = stream;
     await video.play();
-    if (video.videoWidth && video.videoHeight) stage.style.setProperty("--ar", (video.videoWidth / video.videoHeight).toFixed(4));
+    const setAr = () => { if (video.videoWidth && video.videoHeight) stage.style.setProperty("--ar", (video.videoWidth / video.videoHeight).toFixed(4)); layoutFull(); };
+    setAr();
+    video.addEventListener("resize", setAr);              // a turned phone turns the camera picture too (#651)
     $("intro").hidden = true;
     stageName = "3D engine";
     setStatus("Loading the 3D anatomy…");
@@ -764,6 +839,7 @@ $("start").onclick = async () => {
     if (!handTracker) $("L_hands").disabled = true;
     resize();
     liveLoop();
+    $("fsenter").hidden = false;
   } catch (err) {
     $("start").disabled = false; $("intro").hidden = false;
     const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
